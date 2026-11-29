@@ -71,6 +71,14 @@ class WanouSearchServiceTest {
     }
 
     @Test
+    void monitorUrlDefaultsToPanSiteMonitor() {
+        // 默认启用 pan-site-monitor(2026-11-29 恢复更新后回填默认值):非全量数据按站合并,
+        // 缺失站种子原样、下发与种子并集、死域名垫底留复活;置空即休眠(零请求)
+        assertEquals("https://pan-site-monitor.douer.me/api/data",
+                new AppProperties().getSubscription().getWanouMonitorUrl());
+    }
+
+    @Test
     void normalizeTitleStripsNoise() {
         assertEquals("难哄", WanouSearchService.normalizeTitle(" 难哄4K "));
         assertEquals("斗罗大陆", WanouSearchService.normalizeTitle("斗罗大陆·1080P（木偶）"));
@@ -164,7 +172,7 @@ class WanouSearchServiceTest {
             @Override
             protected String fetch(String url, int timeoutSeconds) throws IOException {
                 calls.add(url);
-                if (url.startsWith("https://www.muou.asia")) {
+                if (url.startsWith("https://www.muoua.top")) {
                     return "<html>ok</html>";
                 }
                 throw new IOException("boom");
@@ -172,14 +180,14 @@ class WanouSearchServiceTest {
         };
         WanouSearchService.Site muou = WanouSearchService.siteById("muou");
         assertEquals("<html>ok</html>", service.requestWithFailover(muou, "/index.php/vod/search/page/1/wd/x.html"));
-        // 首选域名失败后依次落到后续域名(种子序:666.666291.xyz → muou.site → muou.asia)
-        assertTrue(calls.get(0).startsWith("https://666.666291.xyz/"));
-        assertTrue(calls.get(1).startsWith("https://www.muou.site/"));
-        assertTrue(calls.get(2).startsWith("https://www.muou.asia/"));
-        // 成功域名粘滞:下一次直接从 muou.asia 起步
+        // 首选域名失败后依次落到后续域名(种子序:333 → 666 → 123 → muoua.top)
+        assertTrue(calls.get(0).startsWith("https://333.333291.xyz/"));
+        assertTrue(calls.get(2).startsWith("https://123.666291.xyz/"));
+        assertTrue(calls.get(3).startsWith("https://www.muoua.top/"));
+        // 成功域名粘滞:下一次直接从 muoua.top 起步
         calls.clear();
         service.requestWithFailover(muou, "/index.php/vod/search/page/1/wd/x.html");
-        assertTrue(calls.get(0).startsWith("https://www.muou.asia/"));
+        assertTrue(calls.get(0).startsWith("https://www.muoua.top/"));
     }
 
     @Test
@@ -289,27 +297,27 @@ class WanouSearchServiceTest {
                 "<html><div class=\"module-search-item\">card</div></html>"));
     }
 
-    /** 探测打桩:muou 四个种子域名按 url 分流 —— 延迟各不相同、一枚 HTTP 504、其余站全失败(不发真实网络);
-     *  fetch 只认 muou.asia(验证探测重排后搜索第一发即最优域名)。 */
+    /** 探测打桩:muou 全部 4 枚种子按 url 分流 —— 延迟各不相同、一枚 HTTP 504、其余域名/站全失败(不发真实网络);
+     *  fetch 只认 muoua.top(验证探测重排后搜索第一发即最优域名)。 */
     private static WanouSearchService probeStubService(List<String> fetchCalls) {
         return new WanouSearchService(props(), new ObjectMapper()) {
             @Override
             protected String probeFetch(String url) {
                 try {
-                    if (url.equals("https://www.muou.site")) {
-                        Thread.sleep(120);
-                        return null;
-                    }
-                    if (url.equals("https://www.muou.asia")) {
+                    if (url.equals("https://www.muoua.top")) {
                         Thread.sleep(30);
                         return null;
-                    }
-                    if (url.equals("https://666.666291.xyz")) {
-                        return "HTTP 504";
                     }
                     if (url.equals("https://123.666291.xyz")) {
                         Thread.sleep(60);
                         return null;
+                    }
+                    if (url.equals("https://333.333291.xyz")) {
+                        Thread.sleep(120);
+                        return null;
+                    }
+                    if (url.equals("https://666.666291.xyz")) {
+                        return "HTTP 504";
                     }
                     return "timeout";
                 } catch (InterruptedException e) {
@@ -321,7 +329,7 @@ class WanouSearchServiceTest {
             @Override
             protected String fetch(String url, int timeoutSeconds) throws IOException {
                 fetchCalls.add(url);
-                if (url.startsWith("https://www.muou.asia")) {
+                if (url.startsWith("https://www.muoua.top")) {
                     return "<html>ok</html>";
                 }
                 throw new IOException("boom");
@@ -334,15 +342,14 @@ class WanouSearchServiceTest {
         List<String> fetchCalls = new ArrayList<>();
         WanouSearchService service = probeStubService(fetchCalls);
         List<WanouSearchService.SiteProbe> probes = service.probeAllDomains();
-        // 11 站全部出结果;muou 可达、最优域名 = 延迟最低的 muou.asia
-        assertEquals(11, probes.size());
+        // 12 站全部出结果;muou 可达、最优域名 = 延迟最低的 muoua.top
+        assertEquals(12, probes.size());
         WanouSearchService.SiteProbe muou = probes.stream()
                 .filter(p -> p.siteId().equals("muou")).findFirst().orElseThrow();
-        assertTrue(muou.bestUrl() != null && muou.bestUrl().endsWith("muou.asia"));
+        assertTrue(muou.bestUrl() != null && muou.bestUrl().endsWith("muoua.top"));
         // 探测结果按采用优先级排序:可达按延迟升序,不可达垫底(保持种子原相对顺序)
-        assertEquals(List.of("https://www.muou.asia", "https://123.666291.xyz",
-                "https://www.muou.site", "https://666.666291.xyz",
-                "https://www.muoua.top", "https://333.333291.xyz"),
+        assertEquals(List.of("https://www.muoua.top", "https://123.666291.xyz",
+                "https://333.333291.xyz", "https://666.666291.xyz"),
                 muou.domains().stream().map(WanouSearchService.DomainProbe::url).toList());
         assertTrue(muou.domains().get(0).latencyMs() <= muou.domains().get(1).latencyMs());
         assertEquals("HTTP 504", muou.domains().get(3).error());
@@ -351,9 +358,17 @@ class WanouSearchServiceTest {
         var dtos = service.domainStatusDtos();
         var muouDto = dtos.stream().filter(d -> d.siteId().equals("muou")).findFirst().orElseThrow();
         assertTrue(muouDto.ok());
-        assertTrue(muouDto.bestUrl().endsWith("muou.asia"));
-        assertEquals(6, muouDto.domains().size());
+        assertTrue(muouDto.bestUrl().endsWith("muoua.top"));
+        assertEquals(4, muouDto.domains().size());
         assertTrue(muouDto.domains().get(3).latencyMs() >= 0);
+        // 接入方式列(静态运营知识):木偶封国外 IP=直连、至臻 DNS 污染=代理、表哥整体连接失败=未知、其余双路径=都可
+        assertEquals(WanouSearchService.ACCESS_DIRECT, muouDto.accessMode());
+        assertEquals(WanouSearchService.ACCESS_PROXY,
+                dtos.stream().filter(d -> d.siteId().equals("zhizhen")).findFirst().orElseThrow().accessMode());
+        assertEquals(WanouSearchService.ACCESS_UNKNOWN,
+                dtos.stream().filter(d -> d.siteId().equals("biaoge")).findFirst().orElseThrow().accessMode());
+        assertEquals(WanouSearchService.ACCESS_BOTH,
+                dtos.stream().filter(d -> d.siteId().equals("wanou")).findFirst().orElseThrow().accessMode());
         // 全域名失败站点:bestUrl=null、ok=false,但域名池保持完整(快映现 5 种子)
         var kuaiying = dtos.stream().filter(d -> d.siteId().equals("kuaiying")).findFirst().orElseThrow();
         assertFalse(kuaiying.ok());
@@ -363,7 +378,7 @@ class WanouSearchServiceTest {
         assertEquals("<html>ok</html>",
                 service.requestWithFailover(WanouSearchService.siteById("muou"),
                         "/index.php/vod/search/page/1/wd/x.html"));
-        assertEquals("https://www.muou.asia/index.php/vod/search/page/1/wd/x.html", fetchCalls.get(0));
+        assertEquals("https://www.muoua.top/index.php/vod/search/page/1/wd/x.html", fetchCalls.get(0));
     }
 
     @Test
